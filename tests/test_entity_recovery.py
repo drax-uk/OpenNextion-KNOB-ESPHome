@@ -33,14 +33,14 @@ struct SubscribeHomeAssistantStateResponse {StringRef entity_id,attribute;bool o
 struct Client {
   std::vector<SubscribeHomeAssistantStateResponse> sent;
   bool accept{true};
-  bool is_connection_setup(){return true;}
+  bool is_authenticated(){return true;}
   bool send_message(const SubscribeHomeAssistantStateResponse &message){if(accept)sent.push_back(message);return accept;}
 };
 struct Sub {const char *entity_id,*attribute;};
 struct APIServer {
   std::vector<Sub> subs;
   std::vector<std::shared_ptr<Client>> clients{std::make_shared<Client>()};
-  const auto &get_state_subs(){return subs;}
+  const Sub *get_state_sub(size_t i)const{return i<subs.size()?&subs[i]:nullptr;}
   const auto &active_clients(){return clients;}
 };
 }}
@@ -54,6 +54,7 @@ std::string cached_device_entity_id(size_t i){return ids[i];}
 struct Detail {bool received{false},available{false};} detail;
 Detail *entity_detail(const std::string &entity){return entity==custom_logic::ids[0]?&detail:nullptr;}
 bool is_valid_entity_id(const std::string &entity){return entity.find('.')!=std::string::npos;}
+bool has_prefix(const std::string &entity,const char *prefix){return entity.rfind(prefix,0)==0;}
 unsigned cancelled=0;
 void cancel_controls(){++cancelled;}
 SOURCE

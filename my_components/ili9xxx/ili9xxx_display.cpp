@@ -52,8 +52,8 @@ bool ILI9XXXDisplay::setup_queued_spi_() {
 
   this->queued_done_ = xSemaphoreCreateBinary();
   esp_lcd_panel_io_spi_config_t io{};
-  io.cs_gpio_num = this->queued_cs_;
-  io.dc_gpio_num = this->queued_dc_;
+  io.cs_gpio_num = static_cast<gpio_num_t>(this->queued_cs_);
+  io.dc_gpio_num = static_cast<gpio_num_t>(this->queued_dc_);
   io.pclk_hz = this->data_rate_;
   io.lcd_cmd_bits = io.lcd_param_bits = 8;
   io.trans_queue_depth = 4;

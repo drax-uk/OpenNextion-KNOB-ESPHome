@@ -14,7 +14,7 @@ substitutions:
   lcd_spi_data_rate: 40MHz
   lcd_backlight_default: 100%
   encoder_resolution: "4"
-  product_firmware_version: "2026.11.3.1"
+  product_firmware_version: "2026.12.0"
   product_firmware_manifest_url: "https://raw.githubusercontent.com/fixtse/esp-ota/main/ota/releases/onx2424g013_manifest.yml"
 
 packages:
@@ -35,6 +35,9 @@ esphome:
   # Crash PC and backtrace go into the diagnostics breadcrumb (onx_crash_capture.h).
   platformio_options:
     build_flags:
+      # main.cpp is larger than the 256 KB reach of a shared literal pool:
+      # keep each function's literals next to it.
+      - -mtext-section-literals
       - -DLV_USE_IMGFONT=1
       - -Wl,--wrap=panic_arch_fill_info,--wrap=panic_soc_fill_info
   includes:

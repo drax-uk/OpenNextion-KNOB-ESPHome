@@ -1,9 +1,10 @@
 // Reference-counted HA subscriptions: shared rows, release, deferred compaction,
 // live-session announcements and re-entrant dispatch, against a model of the
-// ESPHome 2026.10 APIServer subscription table.
+// ESPHome 2026.12 APIServer subscription table.
 #define ONX_SUBSCRIPTIONS_TEST
 #define USE_API_HOMEASSISTANT_STATES
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <memory>
@@ -28,7 +29,7 @@ struct SubscribeHomeAssistantStateResponse {
 struct Client {
   std::vector<SubscribeHomeAssistantStateResponse> sent;
   size_t room{1000};
-  bool is_connection_setup() { return true; }
+  bool is_authenticated() const { return true; }
   bool send_message(const SubscribeHomeAssistantStateResponse &message) {
     if (room == 0) return false;
     --room;
@@ -42,34 +43,24 @@ struct APIServer {
     const char *attribute;
     std::function<void(StringRef)> callback;
     bool once;
-    std::unique_ptr<std::string> entity_id_dynamic_storage;
-    std::unique_ptr<std::string> attribute_dynamic_storage;
+    uint16_t entity_id_len;
   };
   std::vector<HomeAssistantStateSubscription> state_subs_;
   std::vector<std::unique_ptr<Client>> clients;
   bool subscribed{false};
-  void subscribe_home_assistant_state(std::string entity_id, optional<std::string> attribute,
-                                      std::function<void(StringRef)> &&f) {
-    HomeAssistantStateSubscription sub;
-    sub.entity_id_dynamic_storage = std::make_unique<std::string>(std::move(entity_id));
-    sub.entity_id = sub.entity_id_dynamic_storage->c_str();
-    if (attribute.has_value()) {
-      sub.attribute_dynamic_storage = std::make_unique<std::string>(std::move(*attribute));
-      sub.attribute = sub.attribute_dynamic_storage->c_str();
-    } else {
-      sub.attribute = nullptr;
-    }
-    sub.callback = std::move(f);
-    sub.once = false;
-    state_subs_.push_back(std::move(sub));
+  // entity_id and attribute must outlive the server, as in ESPHome.
+  void subscribe_home_assistant_state(const char *entity_id, const char *attribute, std::function<void(StringRef)> f) {
+    state_subs_.push_back({entity_id, attribute, std::move(f), false, static_cast<uint16_t>(std::string(entity_id).size())});
   }
-  const std::vector<HomeAssistantStateSubscription> &get_state_subs() const { return state_subs_; }
+  const HomeAssistantStateSubscription *get_state_sub(size_t index) const {
+    return index < state_subs_.size() ? &state_subs_[index] : nullptr;
+  }
   const std::vector<std::unique_ptr<Client>> &active_clients() const { return clients; }
   bool is_connected_with_state_subscription() const { return subscribed; }
   // Mirrors APIConnection::on_home_assistant_state_response.
   void deliver(const std::string &entity, const std::string &attribute, const std::string &state) {
     for (auto &it : state_subs_) {
-      if (entity != it.entity_id) continue;
+      if (entity.size() != it.entity_id_len || entity != it.entity_id) continue;
       if (it.attribute != nullptr ? attribute != it.attribute : !attribute.empty()) continue;
       it.callback(StringRef(state));
     }
@@ -85,10 +76,11 @@ using onx_subs::owner;
 using onx_subs::Registry;
 using onx_subs::Result;
 
+// Rows HA tracks for an entity; parked rows only ask for a value once.
 static size_t rows_for(const esphome::api::APIServer &api, const std::string &entity) {
   size_t count = 0;
   for (const auto &row : api.state_subs_)
-    if (entity == row.entity_id) ++count;
+    if (!row.once && entity == row.entity_id) ++count;
   return count;
 }
 
@@ -107,7 +99,7 @@ int main() {
     assert(a == "on" && b == "on");
 
     // Another component's row must survive compaction.
-    api.subscribe_home_assistant_state("sun.sun", std::nullopt, [](esphome::StringRef) {});
+    api.subscribe_home_assistant_state("sun.sun", nullptr, [](esphome::StringRef) {});
 
     reg.release(s0);
     api.deliver("light.desk", "", "off");
@@ -127,6 +119,18 @@ int main() {
     assert(rows_for(api, "sun.sun") == 1);
     assert(reg.entry_count() == 0);
     api.deliver("light.desk", "", "on");  // No listener, no crash.
+    assert(b == "revived:off" || b == "revived:on");
+
+    // The parked row serves the next pair; the table does not grow.
+    assert(api.state_subs_.size() == 2);
+    const auto before = b;
+    std::string c;
+    reg.acquire(&api, s0, "sensor.a_longer_entity_id_than_before", "state_class", [&](esphome::StringRef v) { c = v.str(); });
+    assert(api.state_subs_.size() == 2 && rows_for(api, "sensor.a_longer_entity_id_than_before") == 1);
+    api.deliver("sensor.a_longer_entity_id_than_before", "state_class", "measurement");
+    api.deliver("light.desk", "", "late");  // HA may still forward the old pair.
+    assert(c == "measurement" && b == before);
+    assert(reg.stats(&api).api_rows == 2);
   }
 
   // keep_entity: replacing a slot keeps listeners on the entity it still shows.
@@ -182,7 +186,7 @@ int main() {
     reg.tick(&api, 10000);
     assert(rows_for(api, "sensor.t") == 0);
     assert(reg.stale_count() == 2);  // HA still forwards them.
-    // Re-acquired in the same session: new row, but only a value request.
+    // Re-acquired in the same session: the parked row again, but only a value request.
     const auto before = client.sent.size();
     reg.acquire(&api, s0, "sensor.t", "", [](esphome::StringRef) {});
     reg.tick(&api, 10100);
@@ -192,6 +196,16 @@ int main() {
     api.subscribed = false;
     reg.tick(&api, 10200);
     assert(reg.stale_count() == 0);
+    // While a connection is being set up its replay may have passed the parked
+    // rows: a new pair is appended, so the replay still reaches it.
+    const auto table = api.state_subs_.size();
+    reg.acquire(&api, s1, "sensor.late", "", [](esphome::StringRef) {});
+    assert(api.state_subs_.size() == table + 1);
+    // Offline, the next connection replays everything: reuse a parked row.
+    api.clients.clear();
+    reg.tick(&api, 10300);
+    reg.acquire(&api, s1, "sensor.offline", "", [](esphome::StringRef) {});
+    assert(api.state_subs_.size() == table + 1 && rows_for(api, "sensor.offline") == 1);
   }
 
   // Too many stale pairs advise one reconnect; compact_now ignores the debounce.
@@ -207,7 +221,8 @@ int main() {
     reg.tick(&api, 100);
     reg.release(s);
     reg.compact_now(&api);
-    assert(api.state_subs_.empty());
+    for (const auto &row : api.state_subs_) assert(row.once);  // All parked.
+    assert(reg.entry_count() == 0);
     assert(reg.tick(&api, 20000));
     assert(!reg.tick(&api, 20100));
   }

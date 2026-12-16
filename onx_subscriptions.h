@@ -10,11 +10,13 @@
 // This registry owns one APIServer entry per unique (entity, attribute) pair and
 // fans each update out to the listeners that currently need it. Listeners are
 // grouped by owner (a slot role), so replacing a slot releases exactly what that
-// slot used. Unused entries are removed from the APIServer table from the main
-// loop once the Native API connection is settled, which returns their memory
-// without a reboot. Entries are revived instead of re-created when a released
-// pair is needed again before compaction (for example while a preset switches
-// several slots in a row).
+// slot used. ESPHome's table cannot shrink (2026.12+), so the registry owns the
+// strings of its rows and recycles them: from the main loop, once the Native API
+// connection is settled, an unused row is parked and the next new pair takes it
+// over. The table stays at the largest number of pairs used at once. A parked row
+// asks HA for its old value once per connection and is not tracked. Entries are
+// revived instead of re-created when a released pair is needed again before
+// compaction (for example while a preset switches several slots in a row).
 //
 // Home Assistant has no "unsubscribe" message. A pair added while HA is connected
 // is announced to the live connection immediately, so new controls work without
@@ -56,11 +58,21 @@ struct Listener {
   Callback callback;
 };
 
+class Registry;
+struct Entry;
+
+// One row of the APIServer table. Never freed: the table keeps pointers to the
+// strings, and its callback to the row.
+struct Row {
+  Registry *registry{nullptr};
+  Entry *entry{nullptr};  // nullptr while parked.
+  std::string entity, attribute;
+};
+
 struct Entry {
   std::string entity, attribute;
   std::vector<Listener> listeners;
-  // Identity of this pair's APIServer row: the heap string that row owns.
-  const char *token{nullptr};
+  Row *row{nullptr};  // This pair's APIServer row.
   uint32_t idle_since_ms{0};
   bool live() const {
     for (const auto &listener : listeners)
@@ -82,10 +94,10 @@ struct Announcement {
 
 enum class Result : uint8_t { REJECTED, ADDED, EXISTING };
 
-// Debounce before unused rows are erased, so a preset that moves an entity from
+// Debounce before unused rows are parked, so a preset that moves an entity from
 // one slot to another reuses the row instead of re-announcing it to HA.
 constexpr uint32_t COMPACT_IDLE_MS = 3000;
-// A new HA connection replays the table by index; do not erase rows under it.
+// A new HA connection replays the table by index; do not park rows under it.
 constexpr uint32_t REPLAY_SETTLE_MS = 10000;
 // Released pairs HA still forwards before a reconnect is requested to drop them.
 constexpr size_t STALE_RECONNECT_LIMIT = 48;
@@ -123,7 +135,7 @@ class Registry {
       if (listener.owner == who) return Result::EXISTING;
     }
     entry->listeners.push_back(Listener{who, std::move(callback)});
-    if (created || entry->token == nullptr) {
+    if (created || entry->row == nullptr) {
       this->register_(api, *entry);
     } else {
       // HA already forwards this pair, but its last value went to other owners.
@@ -186,20 +198,13 @@ class Registry {
   void refresh(const std::string &entity, const std::string &attribute) { this->announce_(entity, attribute, true); }
 
   // Main-loop housekeeping: flush deferred registrations, track the HA session
-  // and erase rows nobody listens to. Returns true when a reconnect is advised
+  // and park rows nobody listens to. Returns true when a reconnect is advised
   // to drop pairs HA still forwards.
   template<typename Api> bool tick(Api *api, uint32_t now) {
     this->now_ = now;
     if (this->dispatching_ > 0) return false;
-    bool subscribed = false;
-    uintptr_t fingerprint = 0;
-    if (api != nullptr) {
-      for (const auto &client : api->active_clients()) {
-        if (client == nullptr) continue;
-        fingerprint = fingerprint * 31 + reinterpret_cast<uintptr_t>(&*client);
-      }
-      subscribed = api->is_connected_with_state_subscription();
-    }
+    const uintptr_t fingerprint = session_fingerprint_(api);
+    const bool subscribed = api != nullptr && api->is_connected_with_state_subscription();
     if (fingerprint != this->fingerprint_ || subscribed != this->subscribed_) {
       // A new or lost session: the next replay covers every row that exists, and
       // HA no longer tracks anything from the previous connection.
@@ -227,7 +232,7 @@ class Registry {
     return false;
   }
 
-  // Erase every idle row now. Use right before the HA connection is dropped,
+  // Park every idle row now. Use right before the HA connection is dropped,
   // when a replay in progress no longer matters.
   template<typename Api> void compact_now(Api *api) { this->compact_(api, this->now_, true); }
 
@@ -235,7 +240,7 @@ class Registry {
   template<typename Api> void ensure_registered(Api *api) {
     if (this->dispatching_ > 0) return;
     for (auto &entry : this->entries_)
-      if (entry->token == nullptr && entry->live()) this->register_(api, *entry);
+      if (entry->row == nullptr && entry->live()) this->register_(api, *entry);
   }
 
   template<typename Api> Stats stats(Api *api) const {
@@ -247,7 +252,8 @@ class Registry {
       for (const auto &listener : entry->listeners)
         if (listener.owner != NO_OWNER) ++out.listeners;
     }
-    if (api != nullptr) out.api_rows = api->get_state_subs().size();
+    if (api != nullptr)
+      while (api->get_state_sub(out.api_rows) != nullptr) ++out.api_rows;
     return out;
   }
 
@@ -273,16 +279,64 @@ class Registry {
 #ifdef USE_API_HOMEASSISTANT_STATES
     if (api == nullptr) return;
     ONX_SUBS_TRACE("subs_register", entry.entity);
-    Entry *target = &entry;
-    Registry *self = this;
-    api->subscribe_home_assistant_state(entry.entity, esphome::optional<std::string>(entry.attribute),
-                                        Callback([self, target](esphome::StringRef value) { self->dispatch(*target, value); }));
-    entry.token = api->get_state_subs().back().entity_id;
+    Row *row = this->reuse_row_(api, entry);
+    if (row == nullptr) {
+      this->rows_.push_back(std::make_unique<Row>());
+      row = this->rows_.back().get();
+      row->registry = this;
+      row->entity = entry.entity;
+      row->attribute = entry.attribute;
+      row->entry = &entry;
+      api->subscribe_home_assistant_state(row->entity.c_str(), row->attribute.c_str(), [row](esphome::StringRef value) {
+        if (row->entry != nullptr) row->registry->dispatch(*row->entry, value);
+      });
+    }
+    entry.row = row;
     // Announce the pair to the live session, as a new connection would. When HA
     // still tracks it from earlier in this connection, only fetch the value.
     const bool was_stale = this->forget_stale_(entry.entity, entry.attribute);
     this->announce_(entry.entity, entry.attribute, was_stale);
 #endif
+  }
+
+  template<typename Api> static uintptr_t session_fingerprint_(Api *api) {
+    uintptr_t fingerprint = 0;
+    if (api == nullptr) return fingerprint;
+    for (const auto &client : api->active_clients())
+      if (client != nullptr) fingerprint = fingerprint * 31 + reinterpret_cast<uintptr_t>(&*client);
+    return fingerprint;
+  }
+
+  // The APIServer's record of a row. The server exposes it read-only, but the
+  // record itself is mutable. Main loop only, never while a state is dispatched.
+  template<typename Api> static auto *record_(Api *api, const Row &row) {
+    using Record = typename std::remove_const<typename std::remove_pointer<decltype(api->get_state_sub(0))>::type>::type;
+    for (size_t i = 0;; ++i) {
+      const Record *record = api->get_state_sub(i);
+      if (record == nullptr || record->entity_id == row.entity.c_str()) return const_cast<Record *>(record);
+    }
+  }
+
+  // Gives a parked row to the entry, or nullptr when a new row is needed.
+  template<typename Api> Row *reuse_row_(Api *api, Entry &entry) {
+    if (this->free_rows_.empty()) return nullptr;
+    // A connection that is still being set up may already have replayed the
+    // parked row, and announce_() only reaches a session tick() has seen. An
+    // appended row is always replayed.
+    const uintptr_t fingerprint = session_fingerprint_(api);
+    if (fingerprint != 0 && (!this->subscribed_ || fingerprint != this->fingerprint_)) return nullptr;
+    Row *row = this->free_rows_.back();
+    auto *record = record_(api, *row);
+    if (record == nullptr) return nullptr;
+    this->free_rows_.pop_back();
+    row->entity = entry.entity;
+    row->attribute = entry.attribute;
+    row->entry = &entry;
+    record->entity_id = row->entity.c_str();
+    record->entity_id_len = static_cast<uint16_t>(row->entity.size());
+    record->attribute = row->attribute.c_str();
+    record->once = false;
+    return row;
   }
 
   void announce_(const std::string &entity, const std::string &attribute, bool once) {
@@ -305,7 +359,7 @@ class Registry {
       request.once = item.once;
       bool delivered = false;
       for (const auto &client : api->active_clients())
-        if (client != nullptr && client->is_connection_setup()) delivered = client->send_message(request) || delivered;
+        if (client != nullptr && client->is_authenticated()) delivered = client->send_message(request) || delivered;
       if (!delivered) return;  // Transport is full; retry on the next tick.
       this->announce_queue_.erase(this->announce_queue_.begin());
       ++sent;
@@ -318,7 +372,6 @@ class Registry {
 
   template<typename Api> void compact_(Api *api, uint32_t now, bool force) {
     ONX_SUBS_TRACE("subs_compact", std::string());
-    std::vector<const char *> tokens;
     bool still_dirty = false;
     for (auto it = this->entries_.begin(); it != this->entries_.end();) {
       Entry &entry = **it;
@@ -337,38 +390,32 @@ class Registry {
                                    return a.entity == entry.entity && a.attribute == entry.attribute;
                                  }),
                   queue.end());
-      if (entry.token != nullptr) {
+      if (entry.row != nullptr) {
         if (api == nullptr) { still_dirty = true; ++it; continue; }
-        tokens.push_back(entry.token);
+        this->park_row_(api, *entry.row);
         if (this->subscribed_ && this->stale_.size() < 4 * STALE_RECONNECT_LIMIT)
           this->stale_.push_back(entry.entity + '\n' + entry.attribute);
       }
       it = this->entries_.erase(it);
       ++this->stats_.compacted;
     }
-    if (!tokens.empty()) this->erase_rows_(api, tokens);
     if (this->entries_.capacity() > 2 * this->entries_.size() + 16) this->entries_.shrink_to_fit();
     this->dirty_ = still_dirty;
   }
 
-  template<typename Api> void erase_rows_(Api *api, const std::vector<const char *> &tokens) {
+  template<typename Api> void park_row_(Api *api, Row &row) {
 #ifdef USE_API_HOMEASSISTANT_STATES
-    // APIServer exposes its table read-only; the vector itself is a mutable
-    // member, so modifying it here is well-defined. This runs from the main loop,
-    // never while ESPHome iterates the table.
-    ONX_SUBS_TRACE("subs_erase", std::string());
-    using Rows = typename std::remove_const<typename std::remove_reference<decltype(api->get_state_subs())>::type>::type;
-    auto &rows = const_cast<Rows &>(api->get_state_subs());
-    rows.erase(std::remove_if(rows.begin(), rows.end(),
-                              [&tokens](const auto &row) {
-                                return std::find(tokens.begin(), tokens.end(), row.entity_id) != tokens.end();
-                              }),
-               rows.end());
-    if (rows.capacity() > rows.size() + 32) rows.shrink_to_fit();
+    ONX_SUBS_TRACE("subs_park", row.entity);
+    row.entry = nullptr;
+    // The next connection asks for this value once instead of tracking it.
+    if (auto *record = record_(api, row)) record->once = true;
+    this->free_rows_.push_back(&row);
 #endif
   }
 
   std::vector<std::unique_ptr<Entry>> entries_;
+  std::vector<std::unique_ptr<Row>> rows_;
+  std::vector<Row *> free_rows_;
   std::vector<Pending> pending_;
   std::vector<std::string> stale_;
   std::vector<Announcement> announce_queue_;
