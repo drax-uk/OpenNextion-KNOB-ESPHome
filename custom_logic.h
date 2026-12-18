@@ -1442,13 +1442,19 @@ inline std::string build_ha_http_state_url(const std::string &raw_host, const st
   if (host.empty()) {
     host = "homeassistant.local";
   }
+  // Sonoff build: keep HTTPS Home Assistant addresses (e.g. https://host:port) instead of
+  // rejecting them. Device-side fetches still verify certificates against the CA bundle.
+  std::string scheme = "http://";
   if (host.rfind("http://", 0) == 0) {
     host = host.substr(strlen("http://"));
   } else if (host.rfind("ws://", 0) == 0) {
     host = host.substr(strlen("ws://"));
-  } else if (host.rfind("https://", 0) == 0 || host.rfind("wss://", 0) == 0) {
-    ESP_LOGW(TAG, "secure HA HTTP fetch is not supported: %s", host.c_str());
-    return "";
+  } else if (host.rfind("https://", 0) == 0) {
+    host = host.substr(strlen("https://"));
+    scheme = "https://";
+  } else if (host.rfind("wss://", 0) == 0) {
+    host = host.substr(strlen("wss://"));
+    scheme = "https://";
   }
 
   const size_t slash_pos = host.find('/');
@@ -1467,9 +1473,9 @@ inline std::string build_ha_http_state_url(const std::string &raw_host, const st
     }
   }
   if (host.find(':') == std::string::npos) {
-    host += ":8123";
+    host += scheme == "https://" ? ":443" : ":8123";
   }
-  return "http://" + host + "/api/states/" + entity_id;
+  return scheme + host + "/api/states/" + entity_id;
 }
 
 inline bool apply_device1_config_options(esphome::select::Select *my_select);

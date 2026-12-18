@@ -474,10 +474,13 @@ select:
     icon: mdi:weather-partly-cloudy
 
 switch:
-  - platform: gpio
+  # Sonoff build: GPIO10 is left untouched (high impedance). It goes to the Sonoff
+  # base through J4 and its function there is unknown. Restore "platform: gpio" +
+  # "pin: GPIO10" to drive it.
+  - platform: template
     id: normal_gpio_io10
     name: "HMI IO10"
-    pin: GPIO10
+    optimistic: true
     restore_mode: RESTORE_DEFAULT_OFF
     on_turn_on:
       then:
@@ -499,10 +502,13 @@ switch:
               }
             }
             if (id(normal_device_detail_active)) id(refresh_normal_switch_detail_page).execute();
-  - platform: gpio
+  # Sonoff build: GPIO11 is left untouched (high impedance). It goes to the Sonoff
+  # base through J4 and its function there is unknown. Restore "platform: gpio" +
+  # "pin: GPIO11" to drive it.
+  - platform: template
     id: normal_gpio_io11
     name: "HMI IO11"
-    pin: GPIO11
+    optimistic: true
     restore_mode: RESTORE_DEFAULT_OFF
     on_turn_on:
       then:
@@ -524,10 +530,13 @@ switch:
               }
             }
             if (id(normal_device_detail_active)) id(refresh_normal_switch_detail_page).execute();
-  - platform: gpio
+  # Sonoff build: GPIO17 is left untouched (high impedance). It goes to the Sonoff
+  # base through J4 and its function there is unknown. Restore "platform: gpio" +
+  # "pin: GPIO17" to drive it.
+  - platform: template
     id: normal_gpio_io17
     name: "HMI IO17"
-    pin: GPIO17
+    optimistic: true
     restore_mode: RESTORE_DEFAULT_OFF
     on_turn_on:
       then:
@@ -549,10 +558,13 @@ switch:
               }
             }
             if (id(normal_device_detail_active)) id(refresh_normal_switch_detail_page).execute();
-  - platform: gpio
+  # Sonoff build: GPIO18 is left untouched (high impedance). It goes to the Sonoff
+  # base through J4 and its function there is unknown. Restore "platform: gpio" +
+  # "pin: GPIO18" to drive it.
+  - platform: template
     id: normal_gpio_io18
     name: "HMI IO18"
-    pin: GPIO18
+    optimistic: true
     restore_mode: RESTORE_DEFAULT_OFF
     on_turn_on:
       then:

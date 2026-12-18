@@ -8,26 +8,23 @@ logger:
 
 api:
   reboot_timeout: 0s   # 延长到 60 分钟，或设为 0s 完全禁用
+  # Sonoff build: encrypt the Home Assistant API connection.
+  encryption:
+    key: !secret api_encryption_key
 
 ota:
-  # Production OTA only: Home Assistant exposes the update entity below and
-  # the device pulls the released firmware from the HTTPS manifest.
-  - platform: http_request
-
-update:
-  - platform: http_request
-    id: product_firmware_update
-    name: "Firmware Update"
-    source: ${product_firmware_manifest_url}
-    update_interval: 6h
-    entity_category: diagnostic
+  # Sonoff build: updates come only from our own machine/ESPHome dashboard.
+  # The upstream self-update from fixtse's manifest is removed.
+  - platform: esphome
+    # Encrypted and authenticated with the API encryption key (no separate password).
+    encryption:
 
 wifi:
   # Native Wi-Fi restores and persists provisioned credentials. The mode manager
   # prepares only the AP name and optional compiled credentials before setup.
   ap:
     ssid: "ONX2424G013"
-    password: "${ap_password}"
+    password: !secret ap_password
     ap_timeout: 0s
   on_connect:
     then:
@@ -114,6 +111,9 @@ improv_ble:
 # Visit. The custom handler owns the normal-mode root page and all config routes.
 web_server:
   port: 80
+  # Sonoff build: no unauthenticated HTTP firmware upload (/update) on the LAN.
+  # ESPHome still allows it while the password-protected setup hotspot is active.
+  ota: false
   version: 3
   log: false
   js_url: ""

@@ -1,10 +1,10 @@
 <svg width="224" height="224" viewBox="0 0 224 224" xmlns="http://www.w3.org/2000/svg">
   <defs>
     <linearGradient id="arcGradient" x1="17%" y1="83%" x2="83%" y2="83%">
-      <stop offset="0%" stop-color="#FFB347" />
-      <stop offset="33%" stop-color="#FFFFFF" />
-      <stop offset="66%" stop-color="#FFD27A" />
-      <stop offset="100%" stop-color="#DCEBFF" />
+      <stop offset="0%" stop-color="#DCEBFF" />
+      <stop offset="50%" stop-color="#FFFFFF" />
+      <stop offset="80%" stop-color="#FFD27A" />
+      <stop offset="100%" stop-color="#FFB347" />
     </linearGradient>
   </defs>
 

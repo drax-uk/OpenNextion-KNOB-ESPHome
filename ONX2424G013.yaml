@@ -3,8 +3,9 @@ substitutions:
   project_friendly_name: ONX2424G013
   # 留空时：normal mode 不强制覆盖 STA，优先使用 captive_portal 保存的配网信息。
   # 若希望固化网络，可直接填写为与 Home Assistant 同一局域网的 Wi-Fi。
-  wifi_ssid: ""
-  wifi_password: ""
+  # Sonoff build: join Wi-Fi directly from secrets.yaml (gitignored).
+  wifi_ssid: !secret wifi_ssid
+  wifi_password: !secret wifi_password
   ap_password: ""
   logger_level: INFO
   uart_baud: "921600"

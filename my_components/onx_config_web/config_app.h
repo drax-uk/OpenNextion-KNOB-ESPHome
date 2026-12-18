@@ -113,7 +113,7 @@ function drawPreview(slot){
   const point=angle=>[120+114*Math.cos(angle*Math.PI/180),120+114*Math.sin(angle*Math.PI/180)];
   for(let i=0;i<36;i++){
    const a=point(start+i*sweep/36),b=point(start+(i+1)*sweep/36),t=i/35;
-   const color=rgb?'hsl('+(i*10)+',100%,50%)':'rgb('+[255+(220-255)*t,179+(235-179)*t,71+(255-71)*t].map(Math.round).join(',')+')';
+   const color=rgb?'hsl('+(i*10)+',100%,50%)':'rgb('+[220+(255-220)*t,235+(179-235)*t,255+(71-255)*t].map(Math.round).join(',')+')';
    svg.append(svgNode('path',{d:'M'+a.join(' ')+' A114 114 0 0 1 '+b.join(' '),fill:'none',stroke:color,'stroke-width':10}));
   }
   const p=point(start+sweep*view.selector_value/1000);svg.append(svgNode('circle',{cx:p[0],cy:p[1],r:7,fill:'#fff',stroke:'#111','stroke-width':2}));
