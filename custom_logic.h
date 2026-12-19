@@ -1407,13 +1407,17 @@ inline std::string build_ha_websocket_url(const std::string &raw_host) {
   if (host.empty()) {
     host = "homeassistant.local";
   }
+  bool secure = false;
   if (host.rfind("ws://", 0) == 0) {
     host = host.substr(strlen("ws://"));
   } else if (host.rfind("http://", 0) == 0) {
     host = host.substr(strlen("http://"));
-  } else if (host.rfind("wss://", 0) == 0 || host.rfind("https://", 0) == 0) {
-    ESP_LOGW(TAG, "secure HA websocket is not supported: %s", host.c_str());
-    return "";
+  } else if (host.rfind("wss://", 0) == 0) {
+    secure = true;
+    host = host.substr(strlen("wss://"));
+  } else if (host.rfind("https://", 0) == 0) {
+    secure = true;
+    host = host.substr(strlen("https://"));
   }
 
   const size_t slash_pos = host.find('/');
@@ -1421,7 +1425,7 @@ inline std::string build_ha_websocket_url(const std::string &raw_host) {
     host = host.substr(0, slash_pos);
   }
   host = trim_copy(host);
-  if (host.empty() || host.size() > 128) {
+  if (host.empty() || host.size() > 128 || host.front() == ':') {
     ESP_LOGW(TAG, "invalid HA websocket host length");
     return "";
   }
@@ -1431,10 +1435,10 @@ inline std::string build_ha_websocket_url(const std::string &raw_host) {
       return "";
     }
   }
-  if (host.find(':') == std::string::npos) {
+  if (!secure && host.find(':') == std::string::npos) {
     host += ":8123";
   }
-  return "ws://" + host + "/api/websocket";
+  return (secure ? "wss://" : "ws://") + host + "/api/websocket";
 }
 
 inline std::string build_ha_http_state_url(const std::string &raw_host, const std::string &entity_id) {
@@ -1442,19 +1446,17 @@ inline std::string build_ha_http_state_url(const std::string &raw_host, const st
   if (host.empty()) {
     host = "homeassistant.local";
   }
-  // Sonoff build: keep HTTPS Home Assistant addresses (e.g. https://host:port) instead of
-  // rejecting them. Device-side fetches still verify certificates against the CA bundle.
-  std::string scheme = "http://";
+  bool secure = false;
   if (host.rfind("http://", 0) == 0) {
     host = host.substr(strlen("http://"));
   } else if (host.rfind("ws://", 0) == 0) {
     host = host.substr(strlen("ws://"));
   } else if (host.rfind("https://", 0) == 0) {
+    secure = true;
     host = host.substr(strlen("https://"));
-    scheme = "https://";
   } else if (host.rfind("wss://", 0) == 0) {
+    secure = true;
     host = host.substr(strlen("wss://"));
-    scheme = "https://";
   }
 
   const size_t slash_pos = host.find('/');
@@ -1462,7 +1464,7 @@ inline std::string build_ha_http_state_url(const std::string &raw_host, const st
     host = host.substr(0, slash_pos);
   }
   host = trim_copy(host);
-  if (host.empty() || host.size() > 128) {
+  if (host.empty() || host.size() > 128 || host.front() == ':') {
     ESP_LOGW(TAG, "invalid HA HTTP host length");
     return "";
   }
@@ -1472,10 +1474,10 @@ inline std::string build_ha_http_state_url(const std::string &raw_host, const st
       return "";
     }
   }
-  if (host.find(':') == std::string::npos) {
-    host += scheme == "https://" ? ":443" : ":8123";
+  if (!secure && host.find(':') == std::string::npos) {
+    host += ":8123";
   }
-  return scheme + host + "/api/states/" + entity_id;
+  return (secure ? "https://" : "http://") + host + "/api/states/" + entity_id;
 }
 
 inline bool apply_device1_config_options(esphome::select::Select *my_select);
