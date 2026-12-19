@@ -131,14 +131,22 @@ inline void rotate(const std::string &id, int direction) {
   if (key == "target_temp_high") minimum = std::max(minimum, detail_number(effective(*d, "target_temp_low")));
   float value = onx_control::stepped(detail_number(effective(*d, key)), minimum, maximum, step, direction);
   if (!std::isfinite(value)) return;
-  if (key == "percentage") value = std::round(value);
+  // Sonoff build: HA reports a speed step as int(step * 100 / speeds), i.e. truncated
+  // (5 of 9 speeds -> 55, not 56). Truncate the same way so the confirmation matches.
+  if (key == "percentage") value = std::floor(value + 0.01f);
   if (onx_control::equal(std::to_string(value), effective(*d, key))) return;
   const auto service = has_prefix(id, "climate.") && key != "humidity" ? "climate.set_temperature" : action(*d, key);
   // Range thermostats require both endpoints in the same service call.
   if (key == "target_temp_low" || key == "target_temp_high") {
     const auto other = key == "target_temp_low" ? "target_temp_high" : "target_temp_low";
     request_control(id, service, {{key, key, std::to_string(value)}, {other, other, effective(*d, other), onx_control::equal(effective(*d, other), actual(*d, other))}});
-  } else request(*d, service, key, key == "state" ? "value" : key, std::to_string(value));
+  } else {
+    // Sonoff build: HA validates fan percentage and climate humidity with Coerce(int),
+    // which rejects "56.000000". Send whole numbers for those; keep decimals elsewhere.
+    const bool whole = key == "percentage" || key == "humidity";
+    const auto text = whole ? std::to_string(static_cast<int>(std::lround(value))) : std::to_string(value);
+    request(*d, service, key, key == "state" ? "value" : key, text);
+  }
 }
 // Music Assistant / Echo players report "idle" (not "paused") after a pause, with the last
 // track still in media_title. Resume those instead of treating the press as a no-op.
