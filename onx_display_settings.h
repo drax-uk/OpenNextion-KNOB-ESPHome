@@ -53,8 +53,8 @@ struct DateTimeSettings {
 };
 inline DateTimeSettings datetime;
 inline std::string date_format_text(uint8_t value) {
-  static const char *const formats[]={"dd-mm","mm-dd","yyyy-mm-dd","dd-mmm","mmm-dd","yyyy-mmm-dd"};
-  return formats[value<6?value:0];
+  static const char *const formats[]={"dd-mm","mm-dd","yyyy-mm-dd","dd-mmm","mmm-dd","yyyy-mmm-dd","dd/mm/yyyy"};
+  return formats[value<7?value:0];
 }
 inline bool parse_date_format(const std::string &text, uint8_t &value) {
   if (text == "dd-mm") value = 0;
@@ -63,6 +63,7 @@ inline bool parse_date_format(const std::string &text, uint8_t &value) {
   else if (text == "dd-mmm") value = 3;
   else if (text == "mmm-dd") value = 4;
   else if (text == "yyyy-mmm-dd") value = 5;
+  else if (text == "dd/mm/yyyy") value = 6;  // Sonoff build: UK format
   else return false;
   return true;
 }
@@ -73,8 +74,8 @@ inline bool parse_hour_format(const std::string &text, uint8_t &value) {
   return true;
 }
 inline const char *date_pattern() {
-  static const char *const patterns[]={"%d-%m","%m-%d","%Y-%m-%d","%d %b","%b %d","%Y-%b-%d"};
-  return patterns[datetime.date_format<6?datetime.date_format:0];
+  static const char *const patterns[]={"%d-%m","%m-%d","%Y-%m-%d","%d %b","%b %d","%Y-%b-%d","%d/%m/%Y"};
+  return patterns[datetime.date_format<7?datetime.date_format:0];
 }
 inline const char *time_pattern() { return datetime.hour_format == 1 ? (datetime.show_ampm ? "%I:%M %p" : "%I:%M") : "%H:%M"; }
 inline std::string format_iso_date(const std::string &iso) {
@@ -91,6 +92,7 @@ inline std::string format_iso_date(const std::string &iso) {
     case 3:return day+" "+name;
     case 4:return name+" "+day;
     case 5:return year+"-"+name+"-"+day;
+    case 6:return day+"/"+iso.substr(5,2)+"/"+year;
     default:return day+"-"+iso.substr(5,2);
   }
 }
