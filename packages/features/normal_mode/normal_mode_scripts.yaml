@@ -532,13 +532,22 @@ script:
           if (lv_scr_act() == target) {
             return;
           }
-          if (direction == 0) {
+          // Sonoff build: when the knob turns again while a slide is still running,
+          // load the page at once instead of restarting the slide, so fast spins
+          // keep up. Slide length is upstream's 220 ms.
+          static constexpr uint32_t SLIDE_MS = 220;
+          static uint32_t last_slide_ms = 0;
+          const uint32_t now = millis();
+          const bool spinning = last_slide_ms != 0 && now - last_slide_ms < SLIDE_MS + 60;
+          if (direction == 0 || spinning) {
             lv_scr_load(target);
+            if (direction != 0) last_slide_ms = now;
             return;
           }
+          last_slide_ms = now;
           lv_scr_load_anim(target,
                            direction > 0 ? LV_SCR_LOAD_ANIM_MOVE_LEFT : LV_SCR_LOAD_ANIM_MOVE_RIGHT,
-                           220, 0, false);
+                           SLIDE_MS, 0, false);
 
   - id: refresh_normal_switch_detail_page
     mode: restart
